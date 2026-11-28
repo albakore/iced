@@ -1030,6 +1030,9 @@ where
 
         if internal.editor.is_empty() {
             if let Some(placeholder) = self.placeholder.clone() {
+                // pyzed: a right-to-left placeholder (Arabic, Hebrew) starts on the right, where
+                // typing starts.
+                let rtl = starts_right_to_left(&placeholder);
                 renderer.fill_text(
                     Text {
                         content: placeholder.into_owned(),
@@ -1039,13 +1042,24 @@ where
                             .unwrap_or_else(|| renderer.default_size()),
                         line_height: self.line_height,
                         font,
-                        align_x: text::Alignment::Default,
+                        align_x: if rtl {
+                            text::Alignment::Right
+                        } else {
+                            text::Alignment::Default
+                        },
                         align_y: alignment::Vertical::Top,
                         shaping: text::Shaping::Advanced,
                         wrapping: self.wrapping,
                         letter_spacing: self.letter_spacing,
                     },
-                    text_bounds.position(),
+                    if rtl {
+                        Point::new(
+                            text_bounds.x + text_bounds.width,
+                            text_bounds.y,
+                        )
+                    } else {
+                        text_bounds.position()
+                    },
                     style.placeholder,
                     text_bounds,
                 );
@@ -1571,4 +1585,19 @@ pub(crate) fn convert_macos_shortcut(
     };
 
     Some(keyboard::Key::Named(key))
+}
+
+/// pyzed: whether the first letter with a direction in `text` is right to left (Hebrew, Arabic,
+/// Syriac, Thaana, N'Ko and their presentation forms).
+fn starts_right_to_left(text: &str) -> bool {
+    let is_rtl = |c: char| {
+        matches!(
+            c as u32,
+            0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF
+        )
+    };
+
+    text.chars()
+        .find(|&c| is_rtl(c) || c.is_alphabetic())
+        .is_some_and(is_rtl)
 }

@@ -183,20 +183,20 @@ impl editor::Editor for Editor {
                         )
                     })
                     .enumerate()
-                    .filter_map(|(visual_line, (x, width))| {
-                        if width > 0.0 {
-                            Some(Rectangle {
+                    .flat_map(|(visual_line, segments)| {
+                        let y = (visual_line as i32 + visual_lines_offset)
+                            as f32
+                            * line_height
+                            - buffer.scroll().vertical;
+
+                        segments.into_iter().filter_map(move |(x, width)| {
+                            (width > 0.0).then_some(Rectangle {
                                 x,
                                 width,
-                                y: (visual_line as i32 + visual_lines_offset)
-                                    as f32
-                                    * line_height
-                                    - buffer.scroll().vertical,
+                                y,
                                 height: line_height,
                             })
-                        } else {
-                            None
-                        }
+                        })
                     })
                     .collect();
 
@@ -251,22 +251,22 @@ impl editor::Editor for Editor {
                             // cursor to be before it.
                             Some((i - 1, layout[i - 1].w))
                         } else if is_cursor_before_end {
-                            let offset = line
-                                .glyphs
-                                .iter()
-                                .take_while(|glyph| cursor.index > glyph.start)
-                                .map(|glyph| glyph.w)
-                                .sum();
-
-                            Some((i, offset))
+                            Some((i, caret_x(line, cursor.index)))
                         } else {
                             None
                         }
                     })
-                    .unwrap_or((
-                        layout.len().saturating_sub(1),
-                        layout.last().map(|line| line.w).unwrap_or(0.0),
-                    ));
+                    .unwrap_or_else(|| {
+                        let last = layout.len().saturating_sub(1);
+
+                        (
+                            last,
+                            layout
+                                .last()
+                                .map(|line| caret_x(line, cursor.index))
+                                .unwrap_or(0.0),
+                        )
+                    });
 
                 Selection::Caret(Point::new(
                     offset,
@@ -850,51 +850,69 @@ impl PartialEq for Weak {
     }
 }
 
+/// pyzed: the selected parts of each visual line of `line` between the byte offsets `from` and
+/// `to`, as `(x, width)` segments. Glyphs are placed by their own `x`, so right-to-left runs and
+/// right-aligned lines (Arabic, Hebrew) are highlighted where they are drawn, in as many pieces as
+/// a line mixing directions needs.
 fn highlight_line(
     line: &cosmic_text::BufferLine,
     from: usize,
     to: usize,
-) -> impl Iterator<Item = (f32, f32)> + '_ {
+) -> impl Iterator<Item = Vec<(f32, f32)>> + '_ {
     let layout = line.layout_opt().map(Vec::as_slice).unwrap_or_default();
 
     layout.iter().map(move |visual_line| {
-        let start = visual_line
+        let mut spans: Vec<(f32, f32)> = visual_line
             .glyphs
-            .first()
-            .map(|glyph| glyph.start)
-            .unwrap_or(0);
-        let end = visual_line
-            .glyphs
-            .last()
-            .map(|glyph| glyph.end)
-            .unwrap_or(0);
+            .iter()
+            .filter(|glyph| glyph.start < to && glyph.end > from)
+            .map(|glyph| (glyph.x, glyph.x + glyph.w))
+            .collect();
 
-        let range = start.max(from)..end.min(to);
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
 
-        if range.is_empty() {
-            (0.0, 0.0)
-        } else if range.start == start && range.end == end {
-            (0.0, visual_line.w)
-        } else {
-            let first_glyph = visual_line
-                .glyphs
-                .iter()
-                .position(|glyph| range.start <= glyph.start)
-                .unwrap_or(0);
+        let mut segments: Vec<(f32, f32)> = Vec::new();
 
-            let mut glyphs = visual_line.glyphs.iter();
-
-            let x =
-                glyphs.by_ref().take(first_glyph).map(|glyph| glyph.w).sum();
-
-            let width: f32 = glyphs
-                .take_while(|glyph| range.end > glyph.start)
-                .map(|glyph| glyph.w)
-                .sum();
-
-            (x, width)
+        for (left, right) in spans {
+            match segments.last_mut() {
+                Some((_, end)) if left <= *end + 0.5 => *end = end.max(right),
+                _ => segments.push((left, right)),
+            }
         }
+
+        segments
+            .into_iter()
+            .map(|(left, right)| (left, right - left))
+            .collect()
     })
+}
+
+/// pyzed: the x of a caret before the byte offset `index` of a visual line: on the left of its
+/// glyph in a left-to-right run, on the right in a right-to-left one, and after the last glyph
+/// (on the side its run ends) at the end of the line.
+fn caret_x(line: &cosmic_text::LayoutLine, index: usize) -> f32 {
+    if let Some(glyph) = line
+        .glyphs
+        .iter()
+        .find(|glyph| glyph.start <= index && index < glyph.end)
+    {
+        return if glyph.level.is_rtl() {
+            glyph.x + glyph.w
+        } else {
+            glyph.x
+        };
+    }
+
+    match line
+        .glyphs
+        .iter()
+        .filter(|glyph| glyph.end <= index)
+        .max_by_key(|glyph| glyph.end)
+    {
+        Some(glyph) if glyph.level.is_rtl() => glyph.x,
+        Some(glyph) => glyph.x + glyph.w,
+        None => line.glyphs.first().map(|glyph| glyph.x).unwrap_or(0.0),
+    }
 }
 
 fn visual_lines_offset(line: usize, buffer: &cosmic_text::Buffer) -> i32 {
@@ -952,5 +970,77 @@ where
         cosmic_text::BufferRef::Owned(buffer) => buffer,
         cosmic_text::BufferRef::Borrowed(buffer) => buffer,
         cosmic_text::BufferRef::Arc(_buffer) => unreachable!(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{caret_x, highlight_line};
+    use crate::text;
+
+    /// `content` shaped in a 300 px wide line.
+    fn shaped(content: &str) -> cosmic_text::Buffer {
+        let mut font_system =
+            text::font_system().write().expect("Write font system");
+        let mut buffer = cosmic_text::Buffer::new(
+            font_system.raw(),
+            cosmic_text::Metrics::new(16.0, 20.0),
+        );
+        buffer.set_size(font_system.raw(), Some(300.0), None);
+        buffer.set_text(
+            font_system.raw(),
+            content,
+            &cosmic_text::Attrs::new(),
+            cosmic_text::Shaping::Advanced,
+            None,
+        );
+        buffer.shape_until_scroll(font_system.raw(), false);
+        buffer
+    }
+
+    fn selected(content: &str, from: usize, to: usize) -> Vec<(f32, f32)> {
+        let buffer = shaped(content);
+
+        highlight_line(&buffer.lines[0], from, to)
+            .flatten()
+            .collect()
+    }
+
+    #[test]
+    fn a_left_to_right_selection_starts_on_the_left() {
+        let segments = selected("hello world", 0, 5);
+
+        assert_eq!(segments.len(), 1);
+        assert!(segments[0].0 < 1.0 && segments[0].1 > 10.0);
+    }
+
+    #[test]
+    fn a_right_to_left_selection_is_where_its_letters_are() {
+        // a Hebrew line is drawn on the right of the box: its first letters are its rightmost
+        let first = selected("שלום עולם", 0, "של".len());
+        let last = selected("שלום עולם", "שלום עו".len(), "שלום עולם".len());
+
+        assert_eq!(first.len(), 1);
+        assert!(first[0].0 > last[0].0 + last[0].1);
+        assert!(first[0].0 + first[0].1 > 250.0);
+    }
+
+    #[test]
+    fn a_caret_in_right_to_left_text_moves_left() {
+        let buffer = shaped("שלום");
+        let layout = &buffer.lines[0].layout_opt().unwrap()[0];
+        let xs: Vec<f32> = (0..=4)
+            .map(|i| {
+                caret_x(
+                    layout,
+                    "שלום"
+                        .char_indices()
+                        .nth(i)
+                        .map_or("שלום".len(), |(b, _)| b),
+                )
+            })
+            .collect();
+
+        assert!(xs.windows(2).all(|pair| pair[0] > pair[1]));
     }
 }

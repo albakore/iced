@@ -41,6 +41,7 @@ pub struct Menu<
     text_line_height: text::LineHeight,
     text_shaping: text::Shaping,
     letter_spacing: crate::core::Em,
+    is_rtl: bool,
     font: Option<Renderer::Font>,
     class: &'a <Theme as Catalog>::Class<'b>,
 }
@@ -77,6 +78,7 @@ where
             text_line_height: text::LineHeight::default(),
             text_shaping: text::Shaping::default(),
             letter_spacing: crate::core::Em::default(),
+            is_rtl: false,
             font: None,
             class,
         }
@@ -130,6 +132,12 @@ where
         letter_spacing: impl Into<crate::core::Em>,
     ) -> Self {
         self.letter_spacing = letter_spacing.into();
+        self
+    }
+
+    /// pyzed: draws the options from the right, for right-to-left layouts.
+    pub fn rtl(mut self, is_rtl: bool) -> Self {
+        self.is_rtl = is_rtl;
         self
     }
 
@@ -228,6 +236,7 @@ where
             text_line_height,
             text_shaping,
             letter_spacing,
+            is_rtl,
             class,
         } = menu;
 
@@ -241,6 +250,7 @@ where
             text_line_height,
             text_shaping,
             letter_spacing,
+            is_rtl,
             padding,
             class,
         })
@@ -374,6 +384,7 @@ where
     text_line_height: text::LineHeight,
     text_shaping: text::Shaping,
     letter_spacing: crate::core::Em,
+    is_rtl: bool,
     font: Option<Renderer::Font>,
     class: &'a <Theme as Catalog>::Class<'b>,
 }
@@ -593,13 +604,24 @@ where
                     size: text_size,
                     line_height: self.text_line_height,
                     font: self.font.unwrap_or_else(|| renderer.default_font()),
-                    align_x: text::Alignment::Default,
+                    align_x: if self.is_rtl {
+                        text::Alignment::Right
+                    } else {
+                        text::Alignment::Default
+                    },
                     align_y: alignment::Vertical::Center,
                     shaping: self.text_shaping,
                     wrapping: text::Wrapping::default(),
                     letter_spacing: self.letter_spacing,
                 },
-                Point::new(bounds.x + self.padding.left, bounds.center_y()),
+                if self.is_rtl {
+                    Point::new(
+                        bounds.x + bounds.width - self.padding.right,
+                        bounds.center_y(),
+                    )
+                } else {
+                    Point::new(bounds.x + self.padding.left, bounds.center_y())
+                },
                 if is_selected {
                     style.selected_text_color
                 } else {

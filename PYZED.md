@@ -64,6 +64,10 @@ changes iced.
   `progress_bar::rtl` fills from the right; `layout::Node::children_mut` lets a widget mirror its
   children. Fixed: a single-line right-to-left text with an explicit alignment was drawn far right
   of its bounds (`align()` overwrote `needs_relayout`).
+- Right-to-left text areas and menus: `text_editor` highlights selections and places the caret by
+  each glyph's own position (right-aligned Arabic and Hebrew lines, and lines mixing directions,
+  were highlighted on the left), and starts a right-to-left placeholder on the right;
+  `overlay::menu::Menu::rtl` draws the options from the right.
 
 ## Community pull requests (81)
 
