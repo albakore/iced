@@ -83,6 +83,8 @@ changes iced.
   own, cuts big rounded quads in nine so only the corners go through a path, keeps the glyph
   rasterizer between frames, and draws once the damaged regions that overlap. The damage of a box
   includes its shadow (a closed tooltip left it on the screen) and never goes past its layer.
+- tiny-skia scales the border, the corners and the shadow of a box drawn under a transformation, as
+  wgpu does (what was zoomed out had borders and corners as thick as at 100%).
 - `debug::profile` times the phases of the event loop inside the app (`enable`, `take`); it is off
   by default and sends nothing anywhere.
 
