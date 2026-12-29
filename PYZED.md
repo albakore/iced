@@ -56,6 +56,9 @@ changes iced.
 - `text_editor::Content::perform_ref` applies an action through a shared reference, so a widget
   that wraps an editor can apply a selection drag right away instead of rebuilding the app's view
   on every mouse move.
+- An SVG only reads the images of its own folder (`core::svg::linked_image`). Before, an
+  `<image href="...">` read any file of the computer, and a Windows network path sent the user's
+  credentials to its server. An SVG loaded from memory only uses the images embedded in it.
 - Right-to-left text (Pyzed's RTL layouts): `text::prefer_fallback(script, family)` puts a
   family first in the font fallback of a script (Pyzed bundles Plex Sans Arabic and Hebrew);
   `grapheme_position` follows the direction of each run; `text_input` maps clicks from byte

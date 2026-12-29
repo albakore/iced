@@ -99,6 +99,7 @@ impl Cache {
                 .expect("fontdb must be initialized")
                 .clone(),
             style_sheet: current_color.map(svg::color_style_sheet),
+            image_href_resolver: image_resolver(handle.data()),
             ..usvg::Options::default()
         };
 
@@ -276,5 +277,19 @@ impl std::fmt::Debug for Svg {
             Svg::Loaded(_) => write!(f, "Svg::Loaded"),
             Svg::NotFound => write!(f, "Svg::NotFound"),
         }
+    }
+}
+
+/// Loads the images an SVG links to; only those it is allowed to read.
+fn image_resolver(data: &svg::Data) -> usvg::ImageHrefResolver<'_> {
+    let read = usvg::ImageHrefResolver::default_string_resolver();
+
+    usvg::ImageHrefResolver {
+        resolve_string: Box::new(move |href, options| {
+            let path = svg::linked_image(data, href)?;
+
+            read(path.to_str()?, options)
+        }),
+        ..usvg::ImageHrefResolver::default()
     }
 }
