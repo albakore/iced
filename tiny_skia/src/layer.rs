@@ -28,6 +28,26 @@ impl Layer {
         background: Background,
         transformation: Transformation,
     ) {
+        let scale = transformation.scale_factor();
+
+        // pyzed: the border, its corners and the shadow grow and shrink with
+        // the quad, as in `iced_wgpu`. They kept their size at 100%.
+        let border = &mut quad.border;
+        border.width *= scale;
+        border.radius = border.radius * scale;
+
+        for side in [
+            &mut border.top,
+            &mut border.right,
+            &mut border.bottom,
+            &mut border.left,
+        ] {
+            side.width = side.width.map(|width| width * scale);
+        }
+
+        quad.shadow.offset = quad.shadow.offset * scale;
+        quad.shadow.blur_radius *= scale;
+
         quad.bounds = quad.bounds * transformation;
         self.quads.push((quad, background));
     }
@@ -546,5 +566,47 @@ mod tests {
                     && region.height >= covered.height),
             "{damage:?} leaves the anti-aliased edge of the old glyphs on screen"
         );
+    }
+
+    #[test]
+    fn a_quad_zoomed_out_has_its_border_corners_and_shadow_zoomed_out() {
+        use crate::core::{Border, Shadow, border};
+
+        let mut layer = Layer::default();
+        let mut outline = Border {
+            color: Color::WHITE,
+            width: 4.0,
+            radius: border::radius(8.0),
+            ..Border::default()
+        };
+        outline.bottom.width = Some(6.0);
+
+        layer.draw_quad(
+            Quad {
+                bounds: Rectangle::new(
+                    Point::new(10.0, 20.0),
+                    Size::new(100.0, 60.0),
+                ),
+                border: outline,
+                shadow: Shadow {
+                    color: Color::BLACK,
+                    offset: Vector::new(0.0, 4.0),
+                    blur_radius: 12.0,
+                },
+                ..Quad::default()
+            },
+            Color::BLACK.into(),
+            Transformation::scale(0.5),
+        );
+
+        let (quad, _) = &layer.quads[0];
+
+        assert_eq!(quad.bounds.width, 50.0);
+        assert_eq!(quad.border.width, 2.0);
+        assert_eq!(quad.border.bottom.width, Some(3.0));
+        assert_eq!(quad.border.top.width, None);
+        assert_eq!(quad.border.radius, border::radius(4.0));
+        assert_eq!(quad.shadow.offset, Vector::new(0.0, 2.0));
+        assert_eq!(quad.shadow.blur_radius, 6.0);
     }
 }
