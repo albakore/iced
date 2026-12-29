@@ -62,9 +62,45 @@ impl Tree {
     {
         if self.tag == new.borrow().tag() {
             new.borrow().diff(self);
+        } else if new.borrow().adopt(self) {
+            // pyzed: the widget that was here is now under a layer: its state went with it
+        } else if self.tag == Tag::layers() && !self.children.is_empty() {
+            // pyzed: the layers over the widget are gone: it keeps its state
+            let base = self.children.swap_remove(0);
+            *self = base;
+            self.diff(new);
         } else {
             *self = Self::new(new);
         }
+    }
+
+    /// pyzed: Puts this [`Tree`] under `layer`, a widget that has `base`, the widget this state
+    /// belongs to, as its first child. Returns `false`, changing nothing, if it does not belong
+    /// to `base` (nor to something under it).
+    ///
+    /// `rest` creates the state of the other children of `layer`.
+    pub fn adopt<'a, Message, Theme, Renderer>(
+        &mut self,
+        layer: &(dyn Widget<Message, Theme, Renderer> + 'a),
+        base: &(dyn Widget<Message, Theme, Renderer> + 'a),
+        rest: impl FnOnce() -> Vec<Self>,
+    ) -> bool
+    where
+        Renderer: crate::Renderer,
+    {
+        if self.tag == base.tag() {
+            base.diff(self);
+        } else if !base.adopt(self) {
+            return false;
+        }
+
+        let base = std::mem::replace(self, Self::empty());
+
+        self.tag = layer.tag();
+        self.state = layer.state();
+        self.children = std::iter::once(base).chain(rest()).collect();
+
+        true
     }
 
     /// Reconciles the children of the tree with the provided list of widgets.
@@ -192,6 +228,8 @@ pub fn diff_children_custom_with_search<T>(
     }
 }
 
+struct Layers;
+
 /// The identifier of some widget state.
 #[derive(Debug, Clone, Copy, PartialOrd, Ord, PartialEq, Eq, Hash)]
 pub struct Tag(any::TypeId);
@@ -208,6 +246,12 @@ impl Tag {
     /// Creates a [`Tag`] for a stateless widget.
     pub fn stateless() -> Self {
         Self::of::<()>()
+    }
+
+    /// pyzed: The [`Tag`] of a widget without state of its own that draws layers over its first
+    /// child (a stack): when the layers come and go, the state of what is under them stays.
+    pub fn layers() -> Self {
+        Self::of::<Layers>()
     }
 }
 

@@ -378,7 +378,6 @@ fn draw_layer(
                     Transformation::scale(scale_factor)
                         * group.transformation(),
                     pixels,
-                    clip_mask,
                     group_bounds,
                 );
             }
@@ -598,15 +597,7 @@ fn content_extent(layer: &Layer, scale_factor: f32) -> Option<Rectangle> {
     layer
         .quads
         .iter()
-        .map(|(quad, _)| {
-            let shadow = if quad.shadow.color.a > 0.0 {
-                quad.shadow.offset.x.abs().max(quad.shadow.offset.y.abs())
-                    + quad.shadow.blur_radius
-            } else {
-                0.0
-            };
-            quad.bounds.expand(shadow) * scale_factor
-        })
+        .map(|(quad, _)| layer::drawn_bounds(quad) * scale_factor)
         .reduce(|a, b| a.union(&b))?
         .intersection(&bounds)
 }

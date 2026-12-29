@@ -20,6 +20,14 @@ pub enum Primitive {
         /// The stroke settings.
         stroke: tiny_skia::Stroke,
     },
+    /// pyzed: Rectangles filled one after the other with one color, without anti-aliasing: the
+    /// dots of a grid are tens of thousands, and a path for each one is slow to go through.
+    Rectangles {
+        /// The rectangles to fill.
+        rectangles: Vec<Rectangle>,
+        /// The color to use.
+        color: tiny_skia::Color,
+    },
 }
 
 impl Primitive {
@@ -28,6 +36,13 @@ impl Primitive {
         let bounds = match self {
             Primitive::Fill { path, .. } => path.bounds(),
             Primitive::Stroke { path, .. } => path.bounds(),
+            Primitive::Rectangles { rectangles, .. } => {
+                return rectangles
+                    .iter()
+                    .copied()
+                    .reduce(|a, b| a.union(&b))
+                    .unwrap_or_default();
+            }
         };
 
         Rectangle {

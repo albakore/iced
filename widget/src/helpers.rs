@@ -613,6 +613,10 @@ where
             self.content.as_widget().diff(tree);
         }
 
+        fn adopt(&self, tree: &mut Tree) -> bool {
+            self.content.as_widget().adopt(tree)
+        }
+
         fn size(&self) -> Size<Length> {
             self.content.as_widget().size()
         }

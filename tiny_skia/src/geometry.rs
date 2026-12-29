@@ -120,13 +120,43 @@ impl geometry::frame::Backend for Frame {
         size: Size,
         fill: impl Into<Fill>,
     ) {
+        let fill = fill.into();
+        let transform = self.transform;
+
+        // pyzed: many rectangles of one color are a single primitive
+        if let Style::Solid(color) = fill.style
+            && transform.kx == 0.0
+            && transform.ky == 0.0
+            && transform.sx > 0.0
+            && transform.sy > 0.0
+        {
+            let rectangle = Rectangle {
+                x: top_left.x * transform.sx + transform.tx,
+                y: top_left.y * transform.sy + transform.ty,
+                width: size.width * transform.sx,
+                height: size.height * transform.sy,
+            };
+            let color = crate::engine::into_color(color);
+
+            match self.primitives.last_mut() {
+                Some(Primitive::Rectangles {
+                    rectangles,
+                    color: last,
+                }) if *last == color => rectangles.push(rectangle),
+                _ => self.primitives.push(Primitive::Rectangles {
+                    rectangles: vec![rectangle],
+                    color,
+                }),
+            }
+
+            return;
+        }
+
         let Some(path) = convert_path(&Path::rectangle(top_left, size))
             .and_then(|path| path.transform(self.transform))
         else {
             return;
         };
-
-        let fill = fill.into();
 
         let mut paint = tiny_skia::Paint {
             anti_alias: false,

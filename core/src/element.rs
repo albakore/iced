@@ -281,6 +281,10 @@ where
         self.widget.diff(tree);
     }
 
+    fn adopt(&self, tree: &mut Tree) -> bool {
+        self.widget.adopt(tree)
+    }
+
     fn size(&self) -> Size<Length> {
         self.widget.size()
     }
@@ -422,6 +426,10 @@ where
 
     fn diff(&self, tree: &mut Tree) {
         self.element.widget.diff(tree);
+    }
+
+    fn adopt(&self, tree: &mut Tree) -> bool {
+        self.element.widget.adopt(tree)
     }
 
     fn layout(

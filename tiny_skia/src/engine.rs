@@ -241,30 +241,27 @@ impl Engine {
         // backgrounds of a whole panel are redrawn on every step of a scroll). The clip mask is
         // a rectangle too (see `adjust_clip_mask`), so the quad is cut to it instead.
         let square = fill_border_radius.iter().all(|radius| *radius <= 0.0);
+        let sliced = Sliced::new(
+            physical_bounds,
+            fill_border_radius
+                .map(|radius| radius * transformation.scale_factor()),
+            border_width * transformation.scale_factor(),
+            clip_bounds,
+        );
 
-        if let (true, Background::Color(color)) = (square, background) {
-            if let Some(visible) =
-                physical_bounds.intersection(&snap_to_pixels(clip_bounds))
-                && let Some(rect) = tiny_skia::Rect::from_xywh(
-                    visible.x,
-                    visible.y,
-                    visible.width,
-                    visible.height,
-                )
-            {
-                pixels.fill_rect(
-                    rect,
-                    &tiny_skia::Paint {
-                        shader: tiny_skia::Shader::SolidColor(into_color(
-                            *color,
-                        )),
-                        anti_alias: true,
-                        ..tiny_skia::Paint::default()
-                    },
-                    tiny_skia::Transform::identity(),
-                    None,
-                );
-            }
+        if matches!(background, Background::Color(color) if color.a <= 0.0) {
+            // Only a border or a shadow
+        } else if let (true, Background::Color(color)) = (square, background) {
+            fill_rectangle(
+                physical_bounds,
+                into_color(*color),
+                snap_to_pixels(clip_bounds),
+                pixels,
+            );
+        } else if let (Some(sliced), Background::Color(color)) =
+            (&sliced, background)
+        {
+            sliced.fill(into_color(*color), pixels, mask);
         } else {
             self.fill_quad_path(
                 quad, background, &path, transform, pixels, clip_mask,
@@ -299,7 +296,11 @@ impl Engine {
             }
 
             // Stroking a path works well in this case
-            if is_simple_border {
+            if let (true, Some(sliced)) = (is_simple_border, &sliced)
+                && sliced.border >= 1.0
+            {
+                sliced.stroke(into_color(border_color), pixels, mask);
+            } else if is_simple_border {
                 let border_path =
                     rounded_rectangle(border_bounds, border_radius);
 
@@ -474,7 +475,6 @@ impl Engine {
         text: &Text,
         transformation: Transformation,
         pixels: &mut tiny_skia::PixmapMut<'_>,
-        clip_mask: &mut tiny_skia::Mask,
         clip_bounds: Rectangle,
     ) {
         match text {
@@ -500,20 +500,11 @@ impl Engine {
                     return;
                 }
 
-                let clip_mask = match physical_bounds.is_within(&clip_bounds) {
-                    true => None,
-                    false => {
-                        adjust_clip_mask(clip_mask, clip_bounds);
-                        Some(clip_mask as &_)
-                    }
-                };
-
                 self.text_pipeline.draw_paragraph(
                     paragraph,
                     *position,
                     *color,
                     pixels,
-                    clip_mask,
                     clip_bounds,
                     transformation,
                 );
@@ -539,20 +530,11 @@ impl Engine {
                     return;
                 }
 
-                let clip_mask = match physical_bounds.is_within(&clip_bounds) {
-                    true => None,
-                    false => {
-                        adjust_clip_mask(clip_mask, clip_bounds);
-                        Some(clip_mask as &_)
-                    }
-                };
-
                 self.text_pipeline.draw_editor(
                     editor,
                     *position,
                     *color,
                     pixels,
-                    clip_mask,
                     clip_bounds,
                     transformation,
                 );
@@ -576,14 +558,6 @@ impl Engine {
                     return;
                 }
 
-                let clip_mask = match physical_bounds.is_within(&clip_bounds) {
-                    true => None,
-                    false => {
-                        adjust_clip_mask(clip_mask, clip_bounds);
-                        Some(clip_mask as &_)
-                    }
-                };
-
                 self.text_pipeline.draw_cached(
                     content,
                     *bounds,
@@ -596,7 +570,6 @@ impl Engine {
                     *shaping,
                     *letter_spacing,
                     pixels,
-                    clip_mask,
                     clip_bounds,
                     transformation,
                 );
@@ -617,7 +590,6 @@ impl Engine {
                 };
 
                 let (width, height) = buffer.size();
-                let fully_sized = width.is_some() && height.is_some();
 
                 let physical_bounds = Rectangle::new(
                     raw.position,
@@ -631,22 +603,11 @@ impl Engine {
                     return;
                 }
 
-                let clip_mask = match fully_sized
-                    && physical_bounds.is_within(&clip_bounds)
-                {
-                    true => None,
-                    false => {
-                        adjust_clip_mask(clip_mask, clip_bounds);
-                        Some(clip_mask as &_)
-                    }
-                };
-
                 self.text_pipeline.draw_raw(
                     &buffer,
                     raw.position,
                     raw.color,
                     pixels,
-                    clip_mask,
                     clip_bounds,
                     transformation,
                 );
@@ -688,6 +649,44 @@ impl Engine {
                     into_transform(transformation),
                     clip_mask,
                 );
+            }
+            Primitive::Rectangles { rectangles, color } => {
+                let color = color.premultiply().to_color_u8();
+
+                if color.alpha() == 0 {
+                    return;
+                }
+
+                let (width, height) = (pixels.width(), pixels.height());
+                let (left, top, right, bottom) =
+                    mask_rect(clip_bounds, width, height);
+                let data: &mut [[u8; 4]] =
+                    bytemuck::cast_slice_mut(pixels.data_mut());
+
+                for rectangle in rectangles {
+                    let bounds = *rectangle * transformation;
+
+                    if !clip_bounds.intersects(&bounds) {
+                        continue;
+                    }
+
+                    let (x0, y0, x1, y1) = mask_rect(bounds, width, height);
+                    let (x0, x1) = (x0.max(left), x1.min(right));
+
+                    if x0 >= x1 {
+                        continue;
+                    }
+
+                    for y in y0.max(top)..y1.min(bottom) {
+                        let row = (y * width) as usize;
+
+                        blend(
+                            &mut data[row + x0 as usize..row + x1 as usize],
+                            color,
+                            256,
+                        );
+                    }
+                }
             }
             Primitive::Stroke {
                 path,
@@ -1049,6 +1048,332 @@ fn quadrilateral_path(points: [(f32, f32); 4]) -> tiny_skia::Path {
     builder.finish().expect("Build border side")
 }
 
+/// pyzed: fills the part of `bounds` inside `clip`, both physical, over what is there.
+///
+/// It is most of what an interface draws: the backgrounds of the window, its panels and their
+/// rows, one over the other. The whole pixels are filled, or blended, in a loop the compiler
+/// vectorizes, without the stages of a pipeline.
+fn fill_rectangle(
+    bounds: Rectangle,
+    color: tiny_skia::Color,
+    clip: Rectangle,
+    pixels: &mut tiny_skia::PixmapMut<'_>,
+) {
+    let color = color.premultiply().to_color_u8();
+
+    if color.alpha() == 0 {
+        return;
+    }
+
+    let (width, height) = (pixels.width() as usize, pixels.height() as usize);
+    let surface = Rectangle {
+        x: 0.0,
+        y: 0.0,
+        width: width as f32,
+        height: height as f32,
+    };
+    let Some(visible) = bounds
+        .intersection(&clip)
+        .and_then(|visible| visible.intersection(&surface))
+    else {
+        return;
+    };
+
+    // The first and last pixels it touches on each axis and how much of them it covers, in 256
+    // parts (nothing is negative here, so a cast rounds down)
+    let span = |from: f32, length: f32, end: usize| {
+        let to = ((from + length) * 256.0 + 0.5) as usize;
+        let from = (from * 256.0 + 0.5) as usize;
+        let first = from / 256;
+        let last = (to.saturating_sub(1) / 256).min(end - 1).max(first);
+
+        let (start, stop) = if first == last {
+            (to.saturating_sub(from), 256)
+        } else {
+            (256 - from % 256, to - last * 256)
+        };
+
+        (first, last, start as u32, stop.min(256) as u32)
+    };
+    let (left, right, left_cover, right_cover) =
+        span(visible.x, visible.width, width);
+    let (top, bottom, top_cover, bottom_cover) =
+        span(visible.y, visible.height, height);
+
+    if left >= width || top >= height {
+        return;
+    }
+
+    let data: &mut [[u8; 4]] = bytemuck::cast_slice_mut(pixels.data_mut());
+
+    for y in top..=bottom {
+        let row = &mut data[y * width + left..=y * width + right];
+        let mut cover = if y == top { top_cover } else { 256 };
+        if y == bottom {
+            cover = cover * bottom_cover / 256;
+        }
+
+        let from = usize::from(left_cover < 256);
+        let to = row.len() - usize::from(right_cover < 256 && row.len() > 1);
+
+        if from == 1 {
+            blend(&mut row[..1], color, cover * left_cover / 256);
+        }
+        if to < row.len() {
+            blend(&mut row[to..], color, cover * right_cover / 256);
+        }
+        if from < to {
+            blend(&mut row[from..to], color, cover);
+        }
+    }
+}
+
+/// pyzed: draws `color` over `pixels`, of which it covers `cover` parts of 256.
+fn blend(
+    pixels: &mut [[u8; 4]],
+    color: tiny_skia::PremultipliedColorU8,
+    cover: u32,
+) {
+    let source = [color.red(), color.green(), color.blue(), color.alpha()];
+
+    if cover == 256 && color.is_opaque() {
+        pixels.fill(source);
+        return;
+    }
+
+    let source =
+        source.map(|channel| (u32::from(channel) * cover / 256) as u16);
+    let rest = 255 - source[3];
+
+    for pixel in pixels {
+        for (channel, source) in pixel.iter_mut().zip(source) {
+            // Like tiny-skia's `div255`
+            *channel =
+                (source + ((u16::from(*channel) * rest + 255) >> 8)) as u8;
+        }
+    }
+}
+
+/// pyzed: a big quad cut in nine: its corners, drawn as paths, and the rectangles between them.
+///
+/// Filling or stroking the path of a whole panel, card or window goes through every one of its
+/// rows, clipped ones included; most of the time what is drawn again is a small part of it, away
+/// from its corners. The cuts are on whole pixels, so the pieces meet without seams.
+struct Sliced {
+    bounds: Rectangle,
+    radii: [f32; 4],
+    border: f32,
+    clip: Rectangle,
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+}
+
+impl Sliced {
+    /// The side of the smallest middle worth cutting a quad for.
+    const MIN_MIDDLE: f32 = 32.0;
+
+    /// Everything is physical. `None` for a quad that is better drawn whole.
+    fn new(
+        bounds: Rectangle,
+        radii: [f32; 4],
+        border: f32,
+        clip: Rectangle,
+    ) -> Option<Self> {
+        let corner = radii.into_iter().fold(border, f32::max);
+        let (left, top) =
+            ((bounds.x + corner).ceil(), (bounds.y + corner).ceil());
+        let (right, bottom) = (
+            (bounds.x + bounds.width - corner).floor(),
+            (bounds.y + bounds.height - corner).floor(),
+        );
+
+        (right - left >= Self::MIN_MIDDLE && bottom - top >= Self::MIN_MIDDLE)
+            .then(|| Self {
+                bounds,
+                radii,
+                border,
+                clip: snap_to_pixels(clip),
+                left,
+                top,
+                right,
+                bottom,
+            })
+    }
+
+    fn fill(
+        &self,
+        color: tiny_skia::Color,
+        pixels: &mut tiny_skia::PixmapMut<'_>,
+        mask: &tiny_skia::Mask,
+    ) {
+        let (x0, y0) = (self.bounds.x, self.bounds.y);
+        let (x1, y1) = (x0 + self.bounds.width, y0 + self.bounds.height);
+
+        for (x, y, right, bottom) in [
+            (self.left, y0, self.right, self.top),
+            (x0, self.top, x1, self.bottom),
+            (self.left, self.bottom, self.right, y1),
+        ] {
+            fill_rectangle(
+                between(x, y, right, bottom),
+                color,
+                self.clip,
+                pixels,
+            );
+        }
+
+        self.corners(mask, |corner, clip_mask| {
+            let mut path = tiny_skia::PathBuilder::new();
+            corner.outline(0.0, &mut path);
+            path.line_to(corner.cut.0, corner.cut.1);
+            path.close();
+
+            if let Some(path) = path.finish() {
+                pixels.fill_path(
+                    &path,
+                    &tiny_skia::Paint {
+                        shader: tiny_skia::Shader::SolidColor(color),
+                        anti_alias: true,
+                        ..tiny_skia::Paint::default()
+                    },
+                    tiny_skia::FillRule::EvenOdd,
+                    tiny_skia::Transform::identity(),
+                    clip_mask,
+                );
+            }
+        });
+    }
+
+    /// The border, inside the bounds.
+    fn stroke(
+        &self,
+        color: tiny_skia::Color,
+        pixels: &mut tiny_skia::PixmapMut<'_>,
+        mask: &tiny_skia::Mask,
+    ) {
+        let (x0, y0) = (self.bounds.x, self.bounds.y);
+        let (x1, y1) = (x0 + self.bounds.width, y0 + self.bounds.height);
+
+        for (x, y, right, bottom) in [
+            (self.left, y0, self.right, y0 + self.border),
+            (self.left, y1 - self.border, self.right, y1),
+            (x0, self.top, x0 + self.border, self.bottom),
+            (x1 - self.border, self.top, x1, self.bottom),
+        ] {
+            fill_rectangle(
+                between(x, y, right, bottom),
+                color,
+                self.clip,
+                pixels,
+            );
+        }
+
+        self.corners(mask, |corner, clip_mask| {
+            let mut path = tiny_skia::PathBuilder::new();
+            corner.outline(self.border / 2.0, &mut path);
+
+            if let Some(path) = path.finish() {
+                pixels.stroke_path(
+                    &path,
+                    &tiny_skia::Paint {
+                        shader: tiny_skia::Shader::SolidColor(color),
+                        anti_alias: true,
+                        ..tiny_skia::Paint::default()
+                    },
+                    &tiny_skia::Stroke {
+                        width: self.border,
+                        ..tiny_skia::Stroke::default()
+                    },
+                    tiny_skia::Transform::identity(),
+                    clip_mask,
+                );
+            }
+        });
+    }
+
+    /// Calls `draw` with each corner inside the clip bounds and the mask it needs.
+    fn corners(
+        &self,
+        mask: &tiny_skia::Mask,
+        mut draw: impl FnMut(Corner, Option<&tiny_skia::Mask>),
+    ) {
+        let (x0, y0) = (self.bounds.x, self.bounds.y);
+        let (x1, y1) = (x0 + self.bounds.width, y0 + self.bounds.height);
+        let [top_left, top_right, bottom_right, bottom_left] = self.radii;
+
+        for (tip, cut, radius) in [
+            ((x0, y0), (self.left, self.top), top_left),
+            ((x1, y0), (self.right, self.top), top_right),
+            ((x1, y1), (self.right, self.bottom), bottom_right),
+            ((x0, y1), (self.left, self.bottom), bottom_left),
+        ] {
+            let area = between(
+                tip.0.min(cut.0),
+                tip.1.min(cut.1),
+                tip.0.max(cut.0),
+                tip.1.max(cut.1),
+            );
+
+            if area.intersects(&self.clip) {
+                draw(
+                    Corner { tip, cut, radius },
+                    (!area.is_within(&self.clip)).then_some(mask),
+                );
+            }
+        }
+    }
+}
+
+/// pyzed: a corner of a [`Sliced`] quad: where its sides meet, the opposite point of its area
+/// and its radius.
+struct Corner {
+    tip: (f32, f32),
+    cut: (f32, f32),
+    radius: f32,
+}
+
+impl Corner {
+    /// Adds the outline of the corner, `inset` pixels inside the quad, from the cut of one side
+    /// to the cut of the other.
+    fn outline(&self, inset: f32, path: &mut tiny_skia::PathBuilder) {
+        let toward = |from: f32, to: f32| (to - from).signum();
+        let (dx, dy) = (
+            toward(self.tip.0, self.cut.0),
+            toward(self.tip.1, self.cut.1),
+        );
+        let (x, y) = (self.tip.0 + dx * inset, self.tip.1 + dy * inset);
+        let radius = (self.radius - inset).max(0.0);
+        // Both ends of the arc, on the vertical side and on the horizontal one
+        let (vertical, horizontal) =
+            ((x, y + dy * radius), (x + dx * radius, y));
+        // Arcs go clockwise
+        let clockwise = dx == dy;
+        let (start, from, to, end) = if clockwise {
+            ((x, self.cut.1), vertical, horizontal, (self.cut.0, y))
+        } else {
+            ((self.cut.0, y), horizontal, vertical, (x, self.cut.1))
+        };
+
+        path.move_to(start.0, start.1);
+        maybe_line_to(path, from.0, from.1);
+        if radius > 0.0 {
+            arc_to(path, from.0, from.1, to.0, to.1, radius);
+        }
+        maybe_line_to(path, end.0, end.1);
+    }
+}
+
+fn between(left: f32, top: f32, right: f32, bottom: f32) -> Rectangle {
+    Rectangle {
+        x: left,
+        y: top,
+        width: right - left,
+        height: bottom - top,
+    }
+}
+
 pub(crate) fn rounded_rectangle(
     bounds: Rectangle,
     border_radius: [f32; 4],
@@ -1147,6 +1472,9 @@ pub(crate) fn rounded_rectangle(
             top_left,
         );
     }
+
+    // pyzed: the border of a square corner at the start had a notch
+    builder.close();
 
     builder.finish().expect("Build rounded rectangle path")
 }
@@ -1426,6 +1754,244 @@ mod tests {
     const HEIGHT: u32 = 60;
     const CLIP_EDGE: u32 = 48;
 
+    /// `quad` over white, only inside `clip`.
+    fn draw_quad(
+        quad: &Quad,
+        clip: Rectangle,
+        scale: f32,
+    ) -> tiny_skia::Pixmap {
+        let mut pixels = tiny_skia::Pixmap::new(300, 240).unwrap();
+        pixels.fill(tiny_skia::Color::WHITE);
+        let mut mask = tiny_skia::Mask::new(300, 240).unwrap();
+        forget_clip_mask();
+
+        Engine::new().draw_quad(
+            quad,
+            &Background::Color(Color::from_rgba(0.2, 0.4, 0.6, 0.5)),
+            Transformation::scale(scale),
+            &mut pixels.as_mut(),
+            &mut mask,
+            clip,
+        );
+
+        pixels
+    }
+
+    #[cfg(feature = "geometry")]
+    #[test]
+    fn the_rectangles_of_a_canvas_are_drawn_like_their_paths() {
+        use crate::geometry::Frame;
+        use crate::graphics::geometry::frame::Backend as _;
+
+        let window = Rectangle::with_size(Size::new(120.0, 80.0));
+        let color = Color::from_rgba(0.2, 0.5, 0.9, 0.6);
+        let mut frame = Frame::new(window);
+        frame.translate(Vector::new(3.0, 2.0));
+        let mut paths = Vec::new();
+
+        for i in 0..60 {
+            let (x, y) = ((i % 10) as f32 * 11.3, (i / 10) as f32 * 12.7);
+            frame.fill_rectangle(Point::new(x, y), Size::new(5.2, 1.7), color);
+            paths.push(Primitive::Fill {
+                path: tiny_skia::PathBuilder::from_rect(
+                    tiny_skia::Rect::from_xywh(x + 3.0, y + 2.0, 5.2, 1.7)
+                        .unwrap(),
+                ),
+                paint: tiny_skia::Paint {
+                    shader: tiny_skia::Shader::SolidColor(into_color(color)),
+                    anti_alias: false,
+                    ..tiny_skia::Paint::default()
+                },
+                rule: tiny_skia::FillRule::Winding,
+            });
+        }
+
+        let crate::geometry::Geometry::Live { primitives, .. } =
+            frame.into_geometry()
+        else {
+            unreachable!();
+        };
+        assert_eq!(primitives.len(), 1);
+
+        let draw = |primitives: &[Primitive], clip: Rectangle| {
+            let mut pixels = tiny_skia::Pixmap::new(120, 80).unwrap();
+            pixels.fill(tiny_skia::Color::from_rgba8(250, 120, 30, 255));
+            let mut mask = tiny_skia::Mask::new(120, 80).unwrap();
+            forget_clip_mask();
+            let mut engine = Engine::new();
+
+            for primitive in primitives {
+                engine.draw_primitive(
+                    primitive,
+                    Transformation::scale(1.25),
+                    &mut pixels.as_mut(),
+                    &mut mask,
+                    clip,
+                );
+            }
+
+            pixels
+        };
+
+        for clip in [window, between(17.0, 9.0, 60.0, 41.0)] {
+            let ours = draw(&primitives, clip);
+            let theirs = draw(&paths, clip);
+            assert!(
+                ours.data()
+                    .iter()
+                    .zip(theirs.data())
+                    .all(|(a, b)| a.abs_diff(*b) <= 1)
+            );
+        }
+    }
+
+    #[test]
+    fn a_rectangle_covers_its_edges_in_proportion() {
+        let clip = Rectangle::with_size(Size::new(12.0, 12.0));
+        let alpha = |bounds: Rectangle| {
+            let mut pixels = tiny_skia::Pixmap::new(12, 12).unwrap();
+            fill_rectangle(
+                bounds,
+                tiny_skia::Color::BLACK,
+                clip,
+                &mut pixels.as_mut(),
+            );
+            move |x: usize, y: usize| pixels.pixels()[y * 12 + x].alpha()
+        };
+
+        let whole = alpha(between(2.0, 3.0, 5.0, 6.0));
+        assert_eq!([whole(1, 3), whole(2, 3), whole(4, 5)], [0, 255, 255]);
+        assert_eq!([whole(5, 5), whole(4, 6)], [0, 0]);
+
+        let half = alpha(between(2.5, 3.0, 5.25, 6.0));
+        assert_eq!([half(2, 3), half(3, 3), half(5, 3)], [127, 255, 63]);
+
+        let line = alpha(between(2.25, 3.0, 2.75, 9.5));
+        assert_eq!([line(2, 3), line(3, 3), line(2, 9)], [127, 0, 63]);
+
+        // Out of the surface, whole or in part
+        let beyond = alpha(between(-4.0, -4.0, 40.0, 1.0));
+        assert_eq!([beyond(0, 0), beyond(11, 0), beyond(0, 1)], [255, 255, 0]);
+        let _ = alpha(between(40.0, 40.0, 50.0, 50.0));
+        let _ = alpha(between(12.0, 2.0, 20.0, 5.0));
+    }
+
+    #[test]
+    fn a_translucent_rectangle_blends_like_tiny_skia() {
+        let color = tiny_skia::Color::from_rgba(0.2, 0.5, 0.9, 0.3).unwrap();
+        let area = between(3.0, 2.0, 35.0, 9.0);
+        let mut ours = tiny_skia::Pixmap::new(40, 12).unwrap();
+        ours.fill(tiny_skia::Color::from_rgba8(250, 120, 30, 255));
+        let mut theirs = ours.clone();
+
+        fill_rectangle(area, color, area, &mut ours.as_mut());
+        theirs.fill_rect(
+            tiny_skia::Rect::from_ltrb(3.0, 2.0, 35.0, 9.0).unwrap(),
+            &tiny_skia::Paint {
+                shader: tiny_skia::Shader::SolidColor(color),
+                ..tiny_skia::Paint::default()
+            },
+            tiny_skia::Transform::identity(),
+            None,
+        );
+
+        assert!(
+            ours.data()
+                .iter()
+                .zip(theirs.data())
+                .all(|(a, b)| a.abs_diff(*b) <= 1)
+        );
+    }
+
+    #[test]
+    fn a_big_quad_is_drawn_in_pieces_like_a_whole_one() {
+        let window = Rectangle::with_size(Size::new(300.0, 240.0));
+
+        for (position, radius, width, scale) in [
+            (20.0, [12.0; 4], 1.0, 1.0),
+            (20.0, [0.0, 4.0, 9.0, 16.0], 3.0, 1.0),
+            (20.0, [0.0; 4], 2.0, 1.0),
+            (13.3, [10.0; 4], 1.0, 1.0),
+            (10.0, [8.0; 4], 1.0, 1.5),
+        ] {
+            let quad = Quad {
+                bounds: Rectangle::new(
+                    Point::new(position, position),
+                    Size::new(160.0, 120.0),
+                ),
+                border: crate::core::Border {
+                    color: Color::from_rgba(0.8, 0.1, 0.1, 0.6),
+                    width,
+                    radius: crate::core::border::Radius {
+                        top_left: radius[0],
+                        top_right: radius[1],
+                        bottom_right: radius[2],
+                        bottom_left: radius[3],
+                    },
+                    ..crate::core::Border::default()
+                },
+                ..Quad::default()
+            };
+
+            let whole = {
+                let mut pixels = tiny_skia::Pixmap::new(300, 240).unwrap();
+                pixels.fill(tiny_skia::Color::WHITE);
+                let transform = tiny_skia::Transform::from_scale(scale, scale);
+                let paint = |color| tiny_skia::Paint {
+                    shader: tiny_skia::Shader::SolidColor(into_color(color)),
+                    anti_alias: true,
+                    ..tiny_skia::Paint::default()
+                };
+                pixels.fill_path(
+                    &rounded_rectangle(quad.bounds, radius),
+                    &paint(Color::from_rgba(0.2, 0.4, 0.6, 0.5)),
+                    tiny_skia::FillRule::EvenOdd,
+                    transform,
+                    None,
+                );
+                pixels.stroke_path(
+                    &rounded_rectangle(
+                        quad.bounds.shrink(width / 2.0),
+                        radius.map(|radius| (radius - width / 2.0).max(0.0)),
+                    ),
+                    &paint(quad.border.color),
+                    &tiny_skia::Stroke {
+                        width,
+                        ..tiny_skia::Stroke::default()
+                    },
+                    transform,
+                    None,
+                );
+                pixels
+            };
+
+            let pieces = draw_quad(&quad, window, scale);
+            let farthest = whole
+                .data()
+                .iter()
+                .zip(pieces.data())
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap();
+            assert!(farthest <= 12, "{radius:?} at {position}: {farthest}");
+
+            // A part of it is the same as in the whole
+            let clip =
+                Rectangle::new(Point::new(25.0, 15.0), Size::new(150.0, 18.0));
+            let part = draw_quad(&quad, clip, scale);
+            for (i, (pixel, all)) in
+                part.pixels().iter().zip(pieces.pixels()).enumerate()
+            {
+                let (x, y) = ((i % 300) as f32, (i / 300) as f32);
+                if clip.contains(Point::new(x, y)) {
+                    assert_eq!(pixel, all, "{radius:?} at {x}, {y}");
+                } else {
+                    assert_eq!(pixel.red(), 255, "outside, at {x}, {y}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn raw_text_respects_clip_bounds_and_keeps_inner_ink() {
         let pixels = draw_raw_text(
@@ -1523,15 +2089,11 @@ mod tests {
 
         let mut pixels =
             tiny_skia::Pixmap::new(WIDTH, HEIGHT).expect("Create pixel map");
-        let mut clip_mask =
-            tiny_skia::Mask::new(WIDTH, HEIGHT).expect("Create clip mask");
-        adjust_clip_mask(&mut clip_mask, canvas_bounds());
 
         Engine::new().draw_text(
             &text,
             Transformation::IDENTITY,
             &mut pixels.as_mut(),
-            &mut clip_mask,
             layer_clip_bounds,
         );
 

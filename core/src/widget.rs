@@ -96,6 +96,14 @@ where
         tree.children.clear();
     }
 
+    /// pyzed: Takes over `tree`, the state of another kind of widget that was in this place, when
+    /// that widget is now under this one (a view that gets a layer over it: a menu, a dialog...).
+    ///
+    /// Returns whether it did. By default it does not, and the state is created again.
+    fn adopt(&self, _tree: &mut Tree) -> bool {
+        false
+    }
+
     /// Applies an [`Operation`] to the [`Widget`].
     fn operate(
         &mut self,

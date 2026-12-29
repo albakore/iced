@@ -1690,7 +1690,21 @@ where
     let mut actions = Vec::new();
 
     for message in messages.drain(..) {
-        let task = runtime.enter(|| program.update(message));
+        // pyzed: timed when `debug::profile` is on
+        let task = runtime.enter(|| {
+            let started = debug::profile::is_enabled()
+                .then(debug::core::time::Instant::now);
+            let task = program.update(message);
+
+            if let Some(started) = started {
+                debug::profile::record(
+                    debug::profile::Phase::Update,
+                    started.elapsed(),
+                );
+            }
+
+            task
+        });
 
         if let Some(mut stream) = runtime::task::into_stream(task) {
             let waker = futures::task::noop_waker_ref();

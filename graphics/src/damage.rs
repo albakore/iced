@@ -105,6 +105,41 @@ pub fn group(mut damage: Vec<Rectangle>, bounds: Rectangle) -> Vec<Rectangle> {
         output.push(current);
     }
 
+    // pyzed: each region was only joined with the one before it; those that overlap or are next
+    // to each other are drawn once instead of once per region.
+    const MAX_REGIONS: usize = 128;
+
+    let mut joined = output.len() <= MAX_REGIONS;
+
+    while std::mem::take(&mut joined) {
+        let mut i = 0;
+
+        while i < output.len() {
+            let mut j = i + 1;
+
+            while j < output.len() {
+                let (a, b) = (output[i], output[j]);
+                let union = a.union(&b);
+                let shared = a
+                    .intersection(&b)
+                    .map(|shared| shared.area())
+                    .unwrap_or_default();
+
+                if union.area() - (a.area() + b.area() - shared)
+                    <= AREA_THRESHOLD
+                {
+                    output[i] = union;
+                    let _ = output.swap_remove(j);
+                    joined = true;
+                } else {
+                    j += 1;
+                }
+            }
+
+            i += 1;
+        }
+    }
+
     output
 }
 
@@ -123,6 +158,38 @@ mod tests {
             |bounds| vec![*bounds],
             |a, b| a == b,
         )
+    }
+
+    #[test]
+    fn regions_that_overlap_are_drawn_once() {
+        let window =
+            Rectangle::with_size(crate::core::Size::new(1440.0, 900.0));
+        let region = |x, y, width, height| Rectangle {
+            x,
+            y,
+            width,
+            height,
+        };
+
+        // The gutter, the first line and the text of a code editor that scrolls
+        assert_eq!(
+            group(
+                vec![
+                    region(240.0, 667.0, 105.0, 205.0),
+                    region(240.0, 667.0, 732.0, 22.0),
+                    region(304.0, 667.0, 775.0, 205.0),
+                ],
+                window
+            ),
+            [region(240.0, 667.0, 839.0, 205.0)]
+        );
+
+        // Two that are far apart are not
+        let apart = vec![
+            region(0.0, 0.0, 300.0, 300.0),
+            region(1000.0, 600.0, 300.0, 300.0),
+        ];
+        assert_eq!(group(apart.clone(), window), apart);
     }
 
     #[test]

@@ -71,6 +71,20 @@ changes iced.
   each glyph's own position (right-aligned Arabic and Hebrew lines, and lines mixing directions,
   were highlighted on the left), and starts a right-to-left placeholder on the right;
   `overlay::menu::Menu::rtl` draws the options from the right.
+- A widget that gets a layer over it keeps its state (focus, scroll, laid out text): when a menu,
+  a toast or a dialog turns a view into a `Stack` over that view, `Tree::diff` puts the state it
+  had under the new layer (`Widget::adopt`, `Tree::adopt`, `Tag::layers`) instead of creating the
+  whole tree again, and takes it back when the layers go. Widgets that wrap another one and share
+  its tag forward `adopt`.
+- `text_editor::Content::set_text` replaces the text but keeps the layout of the lines that stay
+  the same at the start and at the end (undo, moving lines), and an editor that only gets taller
+  does not lay out its lines again.
+- tiny-skia fills rectangles, blends glyphs and draws the rectangles of a canvas with loops of its
+  own, cuts big rounded quads in nine so only the corners go through a path, keeps the glyph
+  rasterizer between frames, and draws once the damaged regions that overlap. The damage of a box
+  includes its shadow (a closed tooltip left it on the screen) and never goes past its layer.
+- `debug::profile` times the phases of the event loop inside the app (`enable`, `take`); it is off
+  by default and sends nothing anywhere.
 
 ## Community pull requests (81)
 

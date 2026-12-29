@@ -3,7 +3,7 @@ use crate::core::layout;
 use crate::core::mouse;
 use crate::core::overlay;
 use crate::core::renderer;
-use crate::core::widget::{Operation, Tree};
+use crate::core::widget::{Operation, Tree, tree};
 use crate::core::{
     Clipboard, Element, Event, Layout, Length, Rectangle, Shell, Size, Vector,
     Widget,
@@ -146,12 +146,24 @@ impl<'a, Message, Theme, Renderer> Widget<Message, Theme, Renderer>
 where
     Renderer: crate::core::Renderer,
 {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::layers()
+    }
+
     fn children(&self) -> Vec<Tree> {
         self.children.iter().map(Tree::new).collect()
     }
 
     fn diff(&self, tree: &mut Tree) {
         tree.diff_children(&self.children);
+    }
+
+    fn adopt(&self, tree: &mut Tree) -> bool {
+        self.children.first().is_some_and(|base| {
+            tree.adopt(self, base.as_widget(), || {
+                self.children[1..].iter().map(Tree::new).collect()
+            })
+        })
     }
 
     fn size(&self) -> Size<Length> {
@@ -401,5 +413,99 @@ where
 {
     fn from(stack: Stack<'a, Message, Theme, Renderer>) -> Self {
         Self::new(stack)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A widget with some state.
+    struct Counter;
+
+    impl Widget<(), (), ()> for Counter {
+        fn size(&self) -> Size<Length> {
+            Size::new(Length::Shrink, Length::Shrink)
+        }
+
+        fn tag(&self) -> tree::Tag {
+            tree::Tag::of::<u32>()
+        }
+
+        fn state(&self) -> tree::State {
+            tree::State::new(0_u32)
+        }
+
+        fn layout(
+            &mut self,
+            _tree: &mut Tree,
+            _renderer: &(),
+            _limits: &layout::Limits,
+        ) -> layout::Node {
+            layout::Node::new(Size::ZERO)
+        }
+
+        fn draw(
+            &self,
+            _tree: &Tree,
+            _renderer: &mut (),
+            _theme: &(),
+            _style: &renderer::Style,
+            _layout: Layout<'_>,
+            _cursor: mouse::Cursor,
+            _viewport: &Rectangle,
+        ) {
+        }
+    }
+
+    fn counter<'a>() -> Element<'a, (), (), ()> {
+        Element::new(Counter)
+    }
+
+    fn stack<'a>(
+        layers: impl IntoIterator<Item = Element<'a, (), (), ()>>,
+    ) -> Element<'a, (), (), ()> {
+        Stack::with_children(layers).into()
+    }
+
+    fn count(tree: &Tree) -> u32 {
+        *tree.state.downcast_ref()
+    }
+
+    #[test]
+    fn what_is_under_a_layer_keeps_its_state() {
+        let mut tree = Tree::new(counter());
+        *tree.state.downcast_mut() = 7_u32;
+
+        // A menu opens over it, and a dialog over both
+        tree.diff(stack([counter(), counter()]));
+        assert_eq!(tree.children.len(), 2);
+        assert_eq!([0, 1].map(|i| count(&tree.children[i])), [7, 0]);
+
+        tree.diff(stack([stack([counter(), counter()]), counter()]));
+        let menu = &tree.children[0];
+        assert_eq!([0, 1].map(|i| count(&menu.children[i])), [7, 0]);
+        assert_eq!(count(&tree.children[1]), 0);
+
+        // Both close at once
+        tree.diff(counter());
+        assert_eq!(count(&tree), 7);
+
+        // ... and open at once
+        tree.diff(stack([stack([counter(), counter()]), counter()]));
+        assert_eq!(count(&tree.children[0].children[0]), 7);
+    }
+
+    #[test]
+    fn a_layer_over_something_else_starts_anew() {
+        let mut tree = Tree::new(counter());
+        *tree.state.downcast_mut() = 7_u32;
+
+        tree.diff(stack([crate::Space::new().into(), counter()]));
+        assert_eq!(tree.children.len(), 2);
+        assert_eq!(count(&tree.children[1]), 0);
+
+        tree.diff(counter());
+        assert_eq!(count(&tree), 0);
     }
 }

@@ -225,7 +225,7 @@ impl Layer {
             &previous.quads,
             &current.quads,
             |(quad, _)| {
-                quad.bounds
+                drawn_bounds(quad)
                     .expand(1.0)
                     .intersection(&current.bounds)
                     .into_iter()
@@ -315,7 +315,26 @@ impl Layer {
         damage.extend(text);
         damage.extend(primitives);
         damage.extend(images);
+        // pyzed: a layer draws nothing outside its bounds (the text of a long editor inside a
+        // scrollable, or the shapes scrolled out of it, damaged what is around it too).
         damage
+            .into_iter()
+            .filter_map(|region| region.intersection(&current.bounds))
+            .collect()
+    }
+}
+
+/// pyzed: where `quad` paints: its bounds and its shadow, which goes beyond them.
+pub(crate) fn drawn_bounds(quad: &Quad) -> Rectangle {
+    let shadow = &quad.shadow;
+
+    if shadow.color.a > 0.0 {
+        quad.bounds.expand(
+            shadow.offset.x.abs().max(shadow.offset.y.abs())
+                + shadow.blur_radius,
+        )
+    } else {
+        quad.bounds
     }
 }
 
@@ -443,7 +462,10 @@ impl<T> Item<T> {
 mod tests {
     use super::*;
     use crate::core::text::{Alignment, LineHeight, Shaping, Wrapping};
-    use crate::core::{Font, Pixels, Size, Text as CoreText, alignment};
+    use crate::core::{
+        Font, Pixels, Size, Text as CoreText, Vector, alignment,
+    };
+    use crate::graphics::Layer as _;
 
     fn layer_with_text(content: &str) -> Layer {
         let mut layer = Layer::default();
@@ -468,6 +490,45 @@ mod tests {
         );
 
         layer
+    }
+
+    #[test]
+    fn a_box_that_goes_damages_its_shadow_too() {
+        let mut layer =
+            Layer::with_bounds(Rectangle::with_size(Size::new(200.0, 200.0)));
+        let empty = Layer::with_bounds(layer.bounds);
+
+        layer.draw_quad(
+            Quad {
+                bounds: Rectangle {
+                    x: 50.0,
+                    y: 50.0,
+                    width: 40.0,
+                    height: 20.0,
+                },
+                shadow: crate::core::Shadow {
+                    color: Color::BLACK,
+                    offset: Vector::new(0.0, 4.0),
+                    blur_radius: 10.0,
+                },
+                ..Quad::default()
+            },
+            Background::Color(Color::WHITE),
+            Transformation::IDENTITY,
+        );
+
+        let shadow = Rectangle {
+            x: 40.0,
+            y: 44.0,
+            width: 60.0,
+            height: 40.0,
+        };
+        let damage = Layer::damage(&layer, &empty);
+
+        assert!(
+            damage.iter().any(|region| shadow.is_within(region)),
+            "{damage:?} leaves the shadow on screen"
+        );
     }
 
     #[test]

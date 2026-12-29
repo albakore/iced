@@ -119,6 +119,75 @@ impl editor::Editor for Editor {
         })))
     }
 
+    fn set_text(&mut self, text: &str) {
+        self.with_internal_mut(|internal| {
+            let attributes =
+                text::to_attributes(internal.font, internal.letter_spacing);
+            let buffer = buffer_mut_from_editor(&mut internal.editor);
+
+            let mut lines: Vec<_> = cosmic_text::LineIter::new(text)
+                .map(|(range, ending)| (&text[range], ending))
+                .collect();
+
+            // The last line has no ending
+            if lines.last().is_none_or(|(_, ending)| {
+                *ending != cosmic_text::LineEnding::None
+            }) {
+                lines.push(("", cosmic_text::LineEnding::None));
+            }
+
+            let is_same =
+                |old: &cosmic_text::BufferLine,
+                 new: &(&str, cosmic_text::LineEnding)| {
+                    old.text() == new.0 && old.ending() == new.1
+                };
+
+            let start = buffer
+                .lines
+                .iter()
+                .zip(&lines)
+                .take_while(|(old, new)| is_same(old, new))
+                .count();
+
+            let end = buffer.lines[start..]
+                .iter()
+                .rev()
+                .zip(lines[start..].iter().rev())
+                .take_while(|(old, new)| is_same(old, new))
+                .count();
+
+            let changed = start..buffer.lines.len() - end;
+
+            if !changed.is_empty() || start + end < lines.len() {
+                let _ = buffer.lines.splice(
+                    changed,
+                    lines[start..lines.len() - end].iter().map(
+                        |(line, ending)| {
+                            cosmic_text::BufferLine::new(
+                                *line,
+                                *ending,
+                                cosmic_text::AttrsList::new(&attributes),
+                                cosmic_text::Shaping::Advanced,
+                            )
+                        },
+                    ),
+                );
+
+                internal.topmost_line_changed = Some(
+                    internal
+                        .topmost_line_changed
+                        .map_or(start, |line| line.min(start)),
+                );
+            }
+
+            buffer.set_scroll(cosmic_text::Scroll::default());
+            buffer.set_redraw(true);
+
+            internal.editor.set_selection(cosmic_text::Selection::None);
+            internal.editor.set_cursor(cosmic_text::Cursor::new(0, 0));
+        });
+    }
+
     fn is_empty(&self) -> bool {
         let buffer = self.buffer();
 
@@ -658,11 +727,25 @@ impl editor::Editor for Editor {
             if new_bounds != internal.bounds {
                 log::trace!("Updating size of `Editor`...");
 
+                // pyzed: the lines do not depend on the height, but the buffer would lay all of
+                // them out again (an editor as tall as its text grows with each new line).
+                let kept =
+                    (new_bounds.width == internal.bounds.width).then(|| {
+                        let scroll = buffer.scroll();
+                        buffer.set_scroll(cosmic_text::Scroll::default());
+                        (std::mem::take(&mut buffer.lines), scroll)
+                    });
+
                 buffer.set_size(
                     font_system.raw(),
                     Some(new_bounds.width),
                     Some(new_bounds.height),
                 );
+
+                if let Some((lines, scroll)) = kept {
+                    buffer.lines = lines;
+                    buffer.set_scroll(scroll);
+                }
 
                 internal.bounds = new_bounds;
             }
@@ -975,7 +1058,11 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{caret_x, highlight_line};
+    use super::{Editor, caret_x, highlight_line};
+    use crate::core::text::editor::{self, Cursor, Editor as _};
+    use crate::core::text::highlighter::PlainText;
+    use crate::core::text::{LineHeight, Wrapping};
+    use crate::core::{Em, Font, Pixels, Size};
     use crate::text;
 
     /// `content` shaped in a 300 px wide line.
@@ -996,6 +1083,74 @@ mod tests {
         );
         buffer.shape_until_scroll(font_system.raw(), false);
         buffer
+    }
+
+    fn lines_of(editor: &Editor) -> Vec<String> {
+        editor
+            .buffer()
+            .lines
+            .iter()
+            .map(|line| line.text().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_new_text_keeps_the_layout_of_the_lines_that_stay() {
+        let update = |editor: &mut Editor| {
+            editor.update(
+                Size::new(400.0, 400.0),
+                Font::MONOSPACE,
+                Pixels(16.0),
+                LineHeight::default(),
+                Em::ZERO,
+                Wrapping::None,
+                &mut PlainText,
+            );
+        };
+        let mut editor = Editor::with_text("one\ntwo\nthree\nfour\n");
+        update(&mut editor);
+        editor.move_to(Cursor {
+            position: editor::Position { line: 3, column: 2 },
+            selection: Some(editor::Position { line: 1, column: 0 }),
+        });
+
+        editor.set_text("one\n2\n2.5\nfour\n");
+
+        assert_eq!(lines_of(&editor), ["one", "2", "2.5", "four", ""]);
+        assert_eq!(editor.cursor().position.line, 0);
+        assert_eq!(editor.cursor().selection, None);
+        let laid_out: Vec<_> = editor
+            .buffer()
+            .lines
+            .iter()
+            .map(|line| line.layout_opt().is_some())
+            .collect();
+        assert_eq!(laid_out, [true, false, false, true, true]);
+
+        update(&mut editor);
+        let mut new = Editor::with_text("one\n2\n2.5\nfour\n");
+        update(&mut new);
+        assert_eq!(editor.min_bounds(), new.min_bounds());
+
+        // A new height does not lay the lines out again, and shows as many as fit
+        for height in [30.0, 400.0] {
+            editor.update(
+                Size::new(400.0, height),
+                Font::MONOSPACE,
+                Pixels(16.0),
+                LineHeight::default(),
+                Em::ZERO,
+                Wrapping::None,
+                &mut PlainText,
+            );
+            let shown = if height < 100.0 { 2 } else { 5 };
+            assert_eq!(editor.buffer().layout_runs().count(), shown);
+        }
+
+        for text in ["", "one", "one\n", "a\none\n", "a\r\none"] {
+            editor.set_text(text);
+            assert_eq!(lines_of(&editor), lines_of(&Editor::with_text(text)));
+        }
     }
 
     fn selected(content: &str, from: usize, to: usize) -> Vec<(f32, f32)> {

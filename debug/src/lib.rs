@@ -5,6 +5,8 @@ use crate::core::theme;
 use crate::core::window;
 use crate::futures::Subscription;
 
+pub mod profile;
+
 pub use internal::Span;
 
 #[derive(Debug, Clone, Copy)]
@@ -340,8 +342,10 @@ mod internal {
 #[cfg(any(not(feature = "enable"), target_arch = "wasm32"))]
 mod internal {
     use crate::core::theme;
+    use crate::core::time::Instant;
     use crate::core::window;
     use crate::futures::Subscription;
+    use crate::profile::{self, Phase};
     use crate::{Command, Metadata, Primitive};
 
     pub fn enable() {}
@@ -362,54 +366,63 @@ mod internal {
     pub fn layers_rendered(_amount: impl FnOnce() -> usize) {}
 
     pub fn boot() -> Span {
-        Span
+        Span(None)
     }
 
     pub fn update(_message: &impl std::fmt::Debug) -> Span {
-        Span
+        Span::new(Phase::Update)
     }
 
     pub fn view(_window: window::Id) -> Span {
-        Span
+        Span::new(Phase::View)
     }
 
     pub fn layout(_window: window::Id) -> Span {
-        Span
+        Span::new(Phase::Layout)
     }
 
     pub fn interact(_window: window::Id) -> Span {
-        Span
+        Span::new(Phase::Interact)
     }
 
     pub fn draw(_window: window::Id) -> Span {
-        Span
+        Span::new(Phase::Draw)
     }
 
     pub fn prepare(_primitive: Primitive) -> Span {
-        Span
+        Span(None)
     }
 
     pub fn render(_primitive: Primitive) -> Span {
-        Span
+        Span(None)
     }
 
     pub fn present(_window: window::Id) -> Span {
-        Span
+        Span::new(Phase::Present)
     }
 
     pub fn time(_name: impl Into<String>) -> Span {
-        Span
+        Span(None)
     }
 
     pub fn commands() -> Subscription<Command> {
         Subscription::none()
     }
 
+    /// pyzed: a phase of the event loop being timed for [`profile`](crate::profile), when it is on.
     #[derive(Debug)]
-    pub struct Span;
+    pub struct Span(Option<(Phase, Instant)>);
 
     impl Span {
-        pub fn finish(self) {}
+        fn new(phase: Phase) -> Self {
+            Self(profile::is_enabled().then(|| (phase, Instant::now())))
+        }
+
+        pub fn finish(self) {
+            if let Some((phase, start)) = self.0 {
+                profile::record(phase, start.elapsed());
+            }
+        }
     }
 }
 
