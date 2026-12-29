@@ -14,6 +14,16 @@ pub trait Editor: Sized + Default {
     /// Creates a new [`Editor`] laid out with the given text.
     fn with_text(text: &str) -> Self;
 
+    /// pyzed: Replaces the text and moves the cursor to the start, like a new [`Editor`] with
+    /// `text` would, but keeps the layout of the lines that stay the same at the start and at
+    /// the end when the [`Editor`] can.
+    fn set_text(&mut self, text: &str)
+    where
+        Self: Sized,
+    {
+        *self = Self::with_text(text);
+    }
+
     /// Returns true if the [`Editor`] has no contents.
     fn is_empty(&self) -> bool;
 

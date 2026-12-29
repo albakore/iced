@@ -420,6 +420,12 @@ where
         }))
     }
 
+    /// pyzed: Replaces the text and moves the cursor to the start, keeping the layout of the
+    /// lines that stay the same at the start and at the end (an undo, a sorted line...).
+    pub fn set_text(&mut self, text: &str) {
+        self.0.get_mut().editor.set_text(text);
+    }
+
     /// Performs an [`Action`] on the [`Content`].
     pub fn perform(&mut self, action: Action) {
         let internal = self.0.get_mut();
