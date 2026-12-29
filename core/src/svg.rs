@@ -4,7 +4,7 @@ use crate::{Color, Radians, Rectangle, Size};
 use rustc_hash::FxHasher;
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher as _};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 /// A raster image that can be drawn.
@@ -202,4 +202,94 @@ pub fn color_style_sheet(color: Color) -> String {
         "svg {{ color: rgba({}, {}, {}, {}); }}",
         color[0], color[1], color[2], color[3]
     )
+}
+
+/// Returns the file that an `<image>` of an SVG links to with `href`, if the
+/// SVG is allowed to read it.
+///
+/// An SVG may come from anywhere, so it only reaches the files in its own
+/// folder (or in a folder inside of it). An SVG loaded from memory has no
+/// folder and, therefore, it can only use the images embedded in it
+/// (`data:` URLs).
+pub fn linked_image(data: &Data, href: &str) -> Option<PathBuf> {
+    let Data::Path(svg) = data else {
+        return None;
+    };
+
+    // No absolute paths, `..` nor Windows prefixes: just opening a path like
+    // `\\server\share` sends the credentials of the user to the server.
+    let href = Path::new(href);
+
+    if !href.components().all(|component| {
+        matches!(component, Component::Normal(_) | Component::CurDir)
+    }) {
+        return None;
+    }
+
+    let folder = match svg.parent() {
+        Some(folder) if folder.as_os_str().is_empty() => Path::new("."),
+        folder => folder?,
+    };
+
+    // A link of the file system can lead outside
+    let folder = folder.canonicalize().ok()?;
+    let image = folder.join(href).canonicalize().ok()?;
+
+    (image.starts_with(&folder) && image.is_file()).then_some(image)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::fs;
+
+    #[test]
+    fn an_svg_only_links_to_images_of_its_folder() {
+        let root = std::env::temp_dir()
+            .join(format!("iced-linked-image-{}", std::process::id()));
+        let folder = root.join("art");
+
+        fs::create_dir_all(folder.join("parts")).unwrap();
+
+        for file in ["secret.png", "art/a.png", "art/parts/b.png"] {
+            fs::write(root.join(file), "").unwrap();
+        }
+
+        let svg = Data::Path(folder.join("drawing.svg"));
+        let secret = root.join("secret.png");
+
+        for href in ["a.png", "./a.png", "parts/b.png"] {
+            assert!(linked_image(&svg, href).is_some(), "{href}");
+        }
+
+        for href in [
+            "",
+            "missing.png",
+            "parts",
+            "../secret.png",
+            "parts/../../secret.png",
+            "file:///etc/passwd",
+            "/etc/passwd",
+            secret.to_str().unwrap(),
+        ] {
+            assert_eq!(linked_image(&svg, href), None, "{href}");
+        }
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&secret, folder.join("link.png"))
+                .unwrap();
+
+            assert_eq!(linked_image(&svg, "link.png"), None);
+        }
+
+        let bytes = Data::Bytes(Cow::Borrowed(b"<svg/>"));
+        let image = folder.join("a.png");
+
+        assert_eq!(linked_image(&bytes, "a.png"), None);
+        assert_eq!(linked_image(&bytes, image.to_str().unwrap()), None);
+
+        fs::remove_dir_all(root).unwrap();
+    }
 }

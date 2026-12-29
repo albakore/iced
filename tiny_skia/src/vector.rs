@@ -130,6 +130,7 @@ impl Cache {
                 .expect("fontdb must be initialized")
                 .clone(),
             style_sheet: current_color.map(svg::color_style_sheet),
+            image_href_resolver: image_resolver(handle.data()),
             ..usvg::Options::default()
         };
 
@@ -260,5 +261,77 @@ impl std::fmt::Debug for Cache {
             .field("rasters", &self.rasters)
             .field("raster_hits", &self.raster_hits)
             .finish_non_exhaustive()
+    }
+}
+
+/// Loads the images an SVG links to; only those it is allowed to read.
+fn image_resolver(data: &Data) -> usvg::ImageHrefResolver<'_> {
+    let read = usvg::ImageHrefResolver::default_string_resolver();
+
+    usvg::ImageHrefResolver {
+        resolve_string: Box::new(move |href, options| {
+            let path = svg::linked_image(data, href)?;
+
+            read(path.to_str()?, options)
+        }),
+        ..usvg::ImageHrefResolver::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_svg_does_not_read_files_out_of_its_folder() {
+        let root = std::env::temp_dir()
+            .join(format!("iced-svg-images-{}", std::process::id()));
+        let folder = root.join("art");
+
+        fs::create_dir_all(&folder).unwrap();
+
+        let pixel = tiny_skia::Pixmap::new(1, 1).unwrap().encode_png().unwrap();
+
+        fs::write(root.join("secret.png"), &pixel).unwrap();
+        fs::write(folder.join("own.png"), &pixel).unwrap();
+
+        let drawing = |href: &str| {
+            format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'>\
+                <image href='{href}' width='9' height='9'/></svg>"
+            )
+        };
+
+        let has_image = |handle: Handle| {
+            let mut cache = Cache::default();
+            let tree = cache.load(&handle, None).expect("a valid SVG");
+
+            tree.root().has_children()
+        };
+
+        let from_file = |href: &str| {
+            let path = folder.join("drawing.svg");
+            fs::write(&path, drawing(href)).unwrap();
+
+            Handle::from_path(path)
+        };
+
+        let from_memory =
+            |href: &str| Handle::from_memory(drawing(href).into_bytes());
+
+        let secret = root.join("secret.png");
+        let secret = secret.to_str().unwrap();
+
+        assert!(has_image(from_file("own.png")));
+        assert!(!has_image(from_file("../secret.png")));
+        assert!(!has_image(from_file(secret)));
+        assert!(!has_image(from_memory(secret)));
+
+        assert!(has_image(from_memory(
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ\
+            AAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        )));
+
+        fs::remove_dir_all(root).unwrap();
     }
 }
